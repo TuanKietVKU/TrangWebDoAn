@@ -2432,105 +2432,134 @@
         resetPipelineUI();
       });
 
-      startAnalysisBtn.addEventListener('click', async () => {
-        if (!state.selectedFile) return;
+      async function calculateHash(buffer, algorithm) {
+    const hash = await crypto.subtle.digest(algorithm, buffer);
 
-        if (!state.backendConnected && !state.demoMode) {
-          showToast('Backend chưa kết nối và Chế độ DEMO đang tắt. Không thể thực hiện phân tích!', 'error');
-          return;
+    return Array.from(new Uint8Array(hash))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+}
+
+function calculateEntropy(bytes) {
+    const counts = new Uint32Array(256);
+
+    for (const byte of bytes) {
+        counts[byte]++;
+    }
+
+    let entropy = 0;
+
+    for (const count of counts) {
+        if (count > 0) {
+            const p = count / bytes.length;
+            entropy -= p * Math.log2(p);
+        }
+    }
+
+    return entropy;
+}
+
+function checkPE(buffer) {
+    if (buffer.byteLength < 64) return false;
+
+    const view = new DataView(buffer);
+
+    if (view.getUint16(0, true) !== 0x5A4D)
+        return false;
+
+    const offset = view.getUint32(0x3C, true);
+
+    if (offset < 64 || offset + 24 > buffer.byteLength)
+        return false;
+
+    return view.getUint32(offset, true) === 0x00004550;
+}
+
+startAnalysisBtn.addEventListener("click", async () => {
+    const file = state.selectedFile;
+
+    if (!file) return;
+
+    startAnalysisBtn.disabled = true;
+    resetUploadBtn.disabled = true;
+
+    try {
+        if (file.size > 100 * 1024 * 1024) {
+            throw new Error("File vượt quá 100 MB");
         }
 
-        startAnalysisBtn.disabled = true;
-        resetUploadBtn.disabled = true;
-        resetPipelineUI();
-
-        const modeLabel = document.getElementById('pipelineModeLabel');
-        if (state.backendConnected) {
-          modeLabel.className = 'badge badge-clean';
-          modeLabel.textContent = 'LIVE SANDBOX RUNNING';
-        } else {
-          modeLabel.className = 'badge badge-suspicious';
-          modeLabel.textContent = 'DEMO SIMULATION (NOT REAL SCAN)';
+        if (file.size === 0) {
+            throw new Error("File rỗng");
         }
 
-        const steps = Array.from(document.querySelectorAll('#analysisSteps .step-item'));
-        for (let i = 0; i < steps.length; i++) {
-          steps[i].classList.add('active');
-          steps[i].querySelector('.step-status').textContent = state.backendConnected ? 'PROCESSING...' : 'DEMO STEP...';
-          await new Promise(r => setTimeout(r, 420));
-          steps[i].classList.remove('active');
-          steps[i].classList.add('done');
-          steps[i].querySelector('.step-status').textContent = 'DONE';
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+
+        const sha256 = await calculateHash(buffer, "SHA-256");
+        const sha1 = await calculateHash(buffer, "SHA-1");
+
+        const entropy = calculateEntropy(bytes);
+        const isPE = checkPE(buffer);
+
+        const result = `
+KẾT QUẢ PHÂN TÍCH TĨNH
+
+Tên file: ${file.name}
+Dung lượng: ${(file.size / 1024).toFixed(2)} KB
+
+SHA-256:
+${sha256}
+
+SHA-1:
+${sha1}
+
+Entropy: ${entropy.toFixed(4)} / 8
+
+Chữ ký PE: ${isPE ? "Có" : "Không hợp lệ"}
+
+Nhận xét:
+${entropy > 6.8
+    ? "Entropy cao, có thể chứa dữ liệu nén hoặc mã hóa."
+    : "Entropy không vượt ngưỡng tham khảo."}
+
+Kết luận mã độc: Chưa xác định.
+Chưa thực hiện quét Antivirus hoặc Sandbox.
+        `;
+
+        let output = document.getElementById("staticResult");
+
+        if (!output) {
+            output = document.createElement("pre");
+            output.id = "staticResult";
+
+            output.style.cssText = `
+                background:#0f172a;
+                color:#67e8f9;
+                padding:20px;
+                border:1px solid #334155;
+                border-radius:12px;
+                margin-top:20px;
+                white-space:pre-wrap;
+                overflow-wrap:anywhere;
+                font-size:14px;
+                line-height:1.6;
+            `;
+
+            startAnalysisBtn.parentElement
+                .insertAdjacentElement("afterend", output);
         }
 
-        // Create a clearly marked DEMO report entry for the uploaded filename
-        const newId = 'TASK-' + (1043 + state.reports.length);
-        const nowStr = new Date().toISOString().replace('T', ' ').slice(0, 19);
-        const fName = state.selectedFile.name;
-        const fSizeStr = `${(state.selectedFile.size / 1024).toFixed(2)} KB (${state.selectedFile.size.toLocaleString()} bytes)`;
+        output.textContent = result;
 
-        const syntheticReport = {
-          taskId: newId,
-          filename: fName,
-          fileSize: fSizeStr,
-          md5: 'demo0000' + Math.random().toString(16).slice(2, 26).padEnd(24, '0'),
-          sha1: 'demo00000000' + Math.random().toString(16).slice(2, 30).padEnd(28, '0'),
-          sha256: 'demo000000000000' + Math.random().toString(16).slice(2, 50).padEnd(48, '0'),
-          imphash: 'demo' + Math.random().toString(16).slice(2, 30).padEnd(28, '0'),
-          fileType: 'PE32+ executable (GUI) x86-64, for MS Windows [DEMO ENTRY]',
-          architecture: 'x64 (64-bit)',
-          compileTimestamp: nowStr + ' UTC',
-          submissionDate: nowStr,
-          status: 'DEMO_REPORTED',
-          verdict: 'SUSPICIOUS',
-          malscore: 6.2,
-          executionTime: '31.4s (Simulated)',
-          apiCallsCount: 512,
-          networkEventsCount: 4,
-          processEventsCount: 2,
-          verdictReason: `[BÁO CÁO DEMO GIẢ LẬP AN TOÀN CHO TỆP "${fName}"] — Chưa kết nối Cuckoo Sandbox thật. Dữ liệu PE và hành vi dưới đây được sinh mẫu nhằm trình diễn giao diện phân tích SOC.`,
-          peHeader: {
-            entryPoint: '0x00002400',
-            imageBase: '0x140000000',
-            subsystem: 'IMAGE_SUBSYSTEM_WINDOWS_GUI',
-            sectionsCount: 4,
-            characteristics: 'EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE'
-          },
-          sections: [
-            { name: '.text', virtualAddress: '0x00001000', virtualSize: 81920, rawSize: 81920, entropy: 6.24 },
-            { name: '.stub', virtualAddress: '0x00015000', virtualSize: 131072, rawSize: 131072, entropy: 7.04 },
-            { name: '.rdata', virtualAddress: '0x00035000', virtualSize: 24576, rawSize: 24576, entropy: 5.10 },
-            { name: '.rsrc', virtualAddress: '0x0003B000', virtualSize: 16384, rawSize: 16384, entropy: 4.75 }
-          ],
-          imports: [
-            { dll: 'KERNEL32.DLL', suspicious: false, apis: ['GetCurrentProcessId', 'VirtualAlloc', 'CreateFileW'] },
-            { dll: 'ADVAPI32.DLL', suspicious: true, apis: ['RegOpenKeyExW', 'RegQueryValueExW'] },
-            { dll: 'WINHTTP.DLL', suspicious: true, apis: ['WinHttpOpen', 'WinHttpConnect'] }
-          ],
-          behaviorCategories: {
-            'File System': 140,
-            'Registry': 115,
-            'Process': 45,
-            'Network': 32,
-            'Synchronization': 180
-          },
-          eventsOverTime: [10, 42, 95, 130, 110, 80, 45],
-          timeline: [
-            { time: '00:01.050', process: fName, type: 'Process', api: 'CreateProcessW', desc: '[DEMO] Khởi tạo tiến trình trong Windows Guest VM cô lập', risk: 'LOW' },
-            { time: '00:04.310', process: fName, type: 'Registry', api: 'RegQueryValueExW', desc: '[DEMO] Truy vấn thông tin cấu hình hệ thống Windows', risk: 'MEDIUM' },
-            { time: '00:09.820', process: fName, type: 'Network', api: 'WinHttpConnect', desc: '[DEMO] Gửi yêu cầu kết nối thử nghiệm trong mạng Host-Only', risk: 'MEDIUM' }
-          ]
-        };
+        showToast("Phân tích tĩnh hoàn tất!", "success");
 
-        state.reports.unshift(syntheticReport);
-        state.selectedTaskId = newId;
-        updateOverviewStats();
-
-        document.getElementById('analysisCompleteCallout').style.display = 'block';
-        resetUploadBtn.disabled = false;
-        showToast('Hoàn tất mô phỏng DEMO! Nhấn để xem báo cáo trên Dashboard.', 'success');
-      });
-
+    } catch (error) {
+        showToast(error.message, "error");
+    } finally {
+        startAnalysisBtn.disabled = !state.selectedFile;
+        resetUploadBtn.disabled = !state.selectedFile;
+    }
+});
       document.getElementById('viewCompletedReportBtn').addEventListener('click', () => {
         navigateTo('dashboard');
       });
